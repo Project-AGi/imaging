@@ -193,9 +193,9 @@ class MossClient:
         process = self._process
         if process is None:
             raise MossPaintError("The painting engine is not running")
-        request_id = self._send(method, params)
         if timeout <= 0:
             raise MossPaintError("Painting time budget reached")
+        request_id = self._send(method, params)
         deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
@@ -216,12 +216,16 @@ class MossClient:
                 if message.get("status") == "cancelled":
                     raise MossPaintError("Painting was cancelled")
                 if message.get("status") == "error":
-                    error = message.get("error") or {}
-                    raise MossPaintError(f'{error.get("code", "error")}: {error.get("message", "")}')
+                    error = message.get("error")
+                    if isinstance(error, dict):
+                        raise MossPaintError(f'{error.get("code", "error")}: {error.get("message", "")}')
+                    raise MossPaintError(str(error or "Painting engine reported an error"))
                 return message
             if "error" in message:
                 error = message["error"]
-                raise MossPaintError(f'{error.get("code", "error")}: {error.get("message", "")}')
+                if isinstance(error, dict):
+                    raise MossPaintError(f'{error.get("code", "error")}: {error.get("message", "")}')
+                raise MossPaintError(str(error or "Painting engine reported an error"))
             if "result" in message:
                 if not wait_done:
                     return message
