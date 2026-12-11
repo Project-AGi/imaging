@@ -24,7 +24,11 @@ them), at most two image actions per request, and prefer one strong picture over
 small ones. Painted images cannot be recolored; they can be moved, sized at placement or
 deleted and painted again with a new prompt. When the user supplies a picture to
 follow, add a project-relative "reference" path with "strength" (0–1; lower stays
-closer to it) and optionally a "mask" (white regenerates, black keeps). Tell the
+closer to it) and optionally a "mask" (white regenerates, black keeps). For a
+change-only request (background, outfit, material), set "mode":"edit" with the
+"reference" and phrase the prompt as "Change only X ... keep the character, face,
+hair, pose, outfit and composition unchanged"; edit mode runs on the Moss-Image-Edit
+LoRA and still paints a look-alike, not an exact copy of the face. Tell the
 user in the response field what you painted for them.'''
 
 
