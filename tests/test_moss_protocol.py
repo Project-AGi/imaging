@@ -27,6 +27,58 @@ def test_turbo_default_and_distill_fallback(tmp_path, monkeypatch):
     assert 'loras' not in params
 
 
+def test_edit_params_use_edit_lora(tmp_path, monkeypatch):
+    edit = tmp_path / 'edit.safetensors'
+    edit.write_bytes(b'x')
+    ref = tmp_path / 'ref.png'
+    ref.write_bytes(b'\x89PNG\r\n\x1a\n')
+    monkeypatch.setenv('MOSS_PAINT_EDIT_LORA', str(edit))
+    client = MossClient()
+    assert client.edit_ready
+    params = client._edit_params('Change only the background.', 704, 400,
+                                 tmp_path / 'o.png', ref)
+    assert params['loras'] == [{'path': str(edit), 'strength': 1.0}]
+    assert (params['steps'], params['cfg'], params['sampler'],
+            params['scheduler']) == (30, 4.0, 'euler', 'normal')
+    assert params['skip_layers'] == [22]
+    assert params['reference_images'] == [{'path': str(ref)}]
+    assert params['reference_max_edge'] == 512
+    assert 'init_image' not in params
+    # ~1 MP, 16-pixel grid: a 704-wide placement becomes 1024 on the long side.
+    assert max(params['width'], params['height']) == 1024
+    assert params['width'] % 16 == 0 and params['height'] % 16 == 0
+
+
+def test_edit_size_is_about_one_megapixel():
+    from imagegen.moss import edit_size
+    assert edit_size(512, 512) == (1024, 1024)
+    width, height = edit_size(704, 400)
+    assert max(width, height) == 1024
+    assert width % 16 == 0 and height % 16 == 0
+    assert edit_size('bad', None) == (1024, 1024)
+
+
+def test_edit_mode_validates_reference_and_lora(tmp_path, monkeypatch):
+    monkeypatch.setenv('MOSS_PAINT_EDIT_LORA',
+                       str(tmp_path / 'missing.safetensors'))
+    client = MossClient()
+    assert not client.edit_ready
+    with pytest.raises(MossPaintError, match='Edit LoRA'):
+        client.generate('x', 1024, 1024, mode='edit', reference='ref.png')
+
+    edit = tmp_path / 'edit.safetensors'
+    edit.write_bytes(b'x')
+    monkeypatch.setenv('MOSS_PAINT_EDIT_LORA', str(edit))
+    client = MossClient()
+    with pytest.raises(MossPaintError, match='reference'):
+        client.generate('x', 1024, 1024, mode='edit')
+    with pytest.raises(MossPaintError, match='only for edit'):
+        client.generate('x', 512, 512, reference='ref.png')
+    with pytest.raises(MossPaintError, match='img2img'):
+        client.generate('x', 512, 512, mode='edit', reference='ref.png',
+                        strength=0.5)
+
+
 def test_img2img_params_require_turbo(tmp_path, monkeypatch):
     ref = tmp_path / 'ref.png'
     ref.write_bytes(b'\x89PNG\r\n\x1a\n')
