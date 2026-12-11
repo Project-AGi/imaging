@@ -30,7 +30,7 @@ import uuid
 from collections import deque
 from pathlib import Path
 
-ENGINE_ROOT = Path.home() / "mossinfer/mossinfer-2.2.1-linux-cu13-x86_64"
+ENGINE_ROOT = Path.home() / "mossinfer/current"
 WEIGHTS_ROOT = Path.home() / "AGi/models/mossimage"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_PNG_BYTES = 5_900_000
@@ -74,7 +74,7 @@ class MossClient:
         self.dit_file = _path_env(
             "MOSS_PAINT_DIT_FILE", weights / "comfy" / "diffusion_models" / "moss_image_sft_int8_convrot.safetensors")
         self.text_encoder_file = _path_env(
-            "MOSS_PAINT_TE_FILE", weights / "comfy" / "text_encoders" / "qwen3.5_9b_int8_convrot.safetensors")
+            "MOSS_PAINT_TE_FILE", weights / "comfy" / "text_encoders" / "qwen3.5_9b_w4a8_gptq.safetensors")
         self.vae_file = _path_env(
             "MOSS_PAINT_VAE_FILE", weights / "comfy" / "vae" / "flux2-vae.safetensors")
         self.distill_dir = _path_env("MOSS_PAINT_DISTILL_DIR", weights / "distill-8step")
@@ -248,7 +248,7 @@ class MossClient:
             "model": str(self.model_dir),
             "tier": "high",
             "mode": "min_memory",
-            "device": 0,
+            "device": int(self.device),
             "vram_budget_bytes": self.vram_budget_bytes,
             "dit_file": str(self.dit_file),
             "text_encoder_file": str(self.text_encoder_file),
