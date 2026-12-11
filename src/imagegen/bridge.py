@@ -22,8 +22,10 @@ for a mixed-media piece. Use x=0,y=0,width=1000,height=650 for a full-canvas pic
 Place image actions first in a pass (later actions draw on top of
 them), at most two image actions per request, and prefer one strong picture over several
 small ones. Painted images cannot be recolored; they can be moved, sized at placement or
-deleted and painted again with a new prompt. Tell the user in the response field what you
-painted for them.'''
+deleted and painted again with a new prompt. When the user supplies a picture to
+follow, add a project-relative "reference" path with "strength" (0–1; lower stays
+closer to it) and optionally a "mask" (white regenerates, black keeps). Tell the
+user in the response field what you painted for them.'''
 
 
 def _image_validator(action, item, *, allow_image_layers=False):

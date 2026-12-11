@@ -93,6 +93,20 @@ CUDA_VISIBLE_DEVICES=1 ~/mossinfer/current/bin/moss-infer generate \
   8-step distill bundle; `MOSS_PAINT_TURBO_LORA` and `MOSS_PAINT_TURBO_STEPS`
   override the file and step count).
 
+The client exposes img2img/inpaint directly:
+
+```python
+png = client.generate("the same portrait in a bright gym", 1024, 1024,
+                      init_image="ref.png", strength=0.45, resize="fit")
+png = client.generate("a new background", 1024, 1024,
+                      init_image="ref.png", mask="mask.png")
+```
+
+`strength` defaults to `0.75`; `resize` is `crop` (default), `fit` or
+`stretch`; a white mask pixel regenerates and black keeps the reference.
+img2img requires the turbo LoRA and runs at `MOSS_PAINT_I2I_STEPS`
+(default 8), because `strength` samples only the tail of the schedule.
+
 Reference-image variants (source image first; at most 4, fit within
 `--reference-max-edge`, default 512):
 

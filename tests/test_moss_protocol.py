@@ -27,6 +27,30 @@ def test_turbo_default_and_distill_fallback(tmp_path, monkeypatch):
     assert 'loras' not in params
 
 
+def test_img2img_params_require_turbo(tmp_path, monkeypatch):
+    ref = tmp_path / 'ref.png'
+    ref.write_bytes(b'\x89PNG\r\n\x1a\n')
+    mask = tmp_path / 'mask.png'
+    mask.write_bytes(b'\x89PNG\r\n\x1a\n')
+    turbo = tmp_path / 'turbo.safetensors'
+    turbo.write_bytes(b'x')
+    monkeypatch.setenv('MOSS_PAINT_TURBO_LORA', str(turbo))
+    client = MossClient()
+    params = client._image_params(ref, 0.35, mask, 'fit')
+    assert params['init_image'] == str(ref)
+    assert params['denoise_strength'] == 0.35
+    assert params['mask'] == str(mask)
+    assert params['resize'] == 'fit'
+    # img2img needs more steps than the 4-step txt2img default
+    assert params['steps'] == max(client.turbo_steps, client.i2i_steps)
+    assert params['steps'] >= 8
+
+    monkeypatch.setenv('MOSS_PAINT_TURBO', '0')
+    fallback = MossClient()
+    with pytest.raises(MossPaintError, match='turbo'):
+        fallback._image_params(ref, 0.5, None, None)
+
+
 def test_expired_budget_does_not_send_generation_request():
     client = MossClient()
     client._process = Mock()

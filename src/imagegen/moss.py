@@ -82,6 +82,7 @@ class MossClient:
             "MOSS_PAINT_TURBO_LORA",
             weights / "loras" / "moss_image_sft_4step_v2.0_rank1.safetensors")
         self.turbo_steps = int(os.getenv("MOSS_PAINT_TURBO_STEPS", "4"))
+        self.i2i_steps = int(os.getenv("MOSS_PAINT_I2I_STEPS", "8"))
         self.use_turbo = os.getenv("MOSS_PAINT_TURBO", "1") != "0"
         self.device = os.getenv("MOSS_PAINT_DEVICE", "1")
         self.vram_budget_bytes = int(os.getenv("MOSS_PAINT_VRAM_MIB", "4096")) * 1024 * 1024
@@ -310,8 +311,50 @@ class MossClient:
             params["distill"] = str(self.distill_dir)
         return params
 
-    def generate(self, prompt: str, width: int, height: int) -> bytes:
-        """Render one painting and return its PNG bytes."""
+    def _image_params(self, init_image, strength, mask, resize) -> dict:
+        """img2img/inpaint params; requires the turbo LoRA (distill cannot)."""
+        if not self.turbo_ready:
+            raise MossPaintError(
+                "MossImage img2img needs the 4-step turbo LoRA; set "
+                "MOSS_PAINT_TURBO=1 and MOSS_PAINT_TURBO_LORA")
+        source = Path(init_image).expanduser()
+        if not source.is_file():
+            raise MossPaintError(f"Reference image not found: {source}")
+        try:
+            strength = 0.75 if strength is None else float(strength)
+        except (TypeError, ValueError):
+            raise MossPaintError("img2img strength must be a number 0..1") from None
+        if not math.isfinite(strength) or not 0.0 <= strength <= 1.0:
+            raise MossPaintError("img2img strength must be a number 0..1")
+        resize = (resize or "crop").strip().lower()
+        if resize not in ("crop", "fit", "stretch"):
+            raise MossPaintError("img2img resize must be crop, fit or stretch")
+        params = {
+            "init_image": str(source),
+            "denoise_strength": strength,
+            "resize": resize,
+            # A 4-step schedule leaves too few steps at strength < 1.
+            "steps": max(max(1, self.turbo_steps), max(1, self.i2i_steps)),
+        }
+        if mask is not None:
+            mask_path = Path(mask).expanduser()
+            if not mask_path.is_file():
+                raise MossPaintError(f"Mask image not found: {mask_path}")
+            params["mask"] = str(mask_path)
+        return params
+
+    def generate(self, prompt: str, width: int, height: int, *,
+                 init_image=None, strength=None, mask=None,
+                 resize=None) -> bytes:
+        """Render one painting and return its PNG bytes.
+
+        With ``init_image`` this is img2img: the reference is brought to the
+        generation size and ``strength`` (default 0.75) is the share of the
+        schedule sampled from it. ``mask`` (white regenerates, black keeps)
+        turns it into inpainting and needs ``init_image``. The turbo LoRA is
+        required because the DMD bundle's data-space sampler cannot start
+        from an image.
+        """
         prompt = (prompt or "").strip()
         if not prompt:
             raise MossPaintError("The painting prompt is empty")
@@ -321,9 +364,17 @@ class MossClient:
             try:
                 self._spawn()
                 self._load(deadline - time.monotonic())
-                self._call("generate", self._generation_params(
-                    prompt, width, height, output),
-                    deadline - time.monotonic(), wait_done=True)
+                params = self._generation_params(prompt, width, height, output)
+                if mask is not None and init_image is None:
+                    raise MossPaintError("a mask needs a reference image")
+                if init_image is None and (strength is not None or resize is not None):
+                    raise MossPaintError(
+                        "img2img strength/resize need a reference image")
+                if init_image is not None:
+                    params.update(self._image_params(
+                        init_image, strength, mask, resize))
+                self._call("generate", params,
+                           deadline - time.monotonic(), wait_done=True)
                 try:
                     if output.stat().st_size > MAX_PNG_BYTES:
                         raise MossPaintError("The painted PNG exceeds the canvas image limit")
