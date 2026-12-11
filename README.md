@@ -115,7 +115,7 @@ img2img requires the turbo LoRA and runs at `MOSS_PAINT_I2I_STEPS`
 30 steps, CFG 4, euler/normal, `skip_layers` 22 (override with
 `MOSS_PAINT_EDIT_LORA`, `MOSS_PAINT_EDIT_STEPS`, `MOSS_PAINT_EDIT_MAX_EDGE`,
 `MOSS_PAINT_EDIT_NEGATIVE`). It generates at about 1 MP even when the
-placement is small (512x400 becomes 1024x816) because the adapter stops
+placement is small (512x400 becomes 1024x800) because the adapter stops
 holding the character below 1024: at 768 the same portrait drifted to a
 different woman. Phrase the prompt as "Change only X ... keep the character,
 face, hair, pose, outfit and composition unchanged"; it holds the outfit and

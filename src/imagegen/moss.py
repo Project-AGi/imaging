@@ -408,10 +408,13 @@ class MossClient:
             "sampler": "euler",
             "scheduler": "normal",
             "negative_prompt": self.edit_negative,
-            "skip_layers": [22],
+            # The server protocol names the negative branch's skipped DiT
+            # blocks "uncond_skip_layers" (the library default is {22}); the
+            # CLI's --params file calls the same field "skip_layers".
+            "uncond_skip_layers": [22],
             "loras": [{"path": str(self.edit_lora), "strength": 1.0}],
-            "reference_images": [{"path": str(source)}],
-            "reference_max_edge": self.edit_max_edge,
+            "references": {"images": [str(source)],
+                           "max_edge": self.edit_max_edge},
         }
 
     def generate(self, prompt: str, width: int, height: int, *,

@@ -40,9 +40,10 @@ def test_edit_params_use_edit_lora(tmp_path, monkeypatch):
     assert params['loras'] == [{'path': str(edit), 'strength': 1.0}]
     assert (params['steps'], params['cfg'], params['sampler'],
             params['scheduler']) == (30, 4.0, 'euler', 'normal')
-    assert params['skip_layers'] == [22]
-    assert params['reference_images'] == [{'path': str(ref)}]
-    assert params['reference_max_edge'] == 512
+    assert 'skip_layers' not in params
+    assert params['uncond_skip_layers'] == [22]
+    assert params['references'] == {'images': [str(ref)], 'max_edge': 512}
+    assert 'reference_images' not in params
     assert 'init_image' not in params
     # ~1 MP, 16-pixel grid: a 704-wide placement becomes 1024 on the long side.
     assert max(params['width'], params['height']) == 1024
