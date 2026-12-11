@@ -63,6 +63,25 @@ def paint_size(width, height) -> tuple[int, int]:
                  for value in (width, height))
 
 
+def edit_size(width, height) -> tuple[int, int]:
+    """Generation size for an edit: about 1 MP, 1024 on the long side.
+
+    The edit LoRA was trained near 1 MP and stops holding the character
+    below it: the same portrait drifts to a different woman at 768, while
+    1024 keeps the outfit and a close look-alike. Both sides stay on the
+    16-pixel grid and the short side stays at least 512.
+    """
+    try:
+        width, height = float(width), float(height)
+    except (TypeError, ValueError):
+        return 1024, 1024
+    if not all(math.isfinite(v) and v > 0 for v in (width, height)):
+        return 1024, 1024
+    scale = 1024 / max(width, height)
+    return tuple(max(512, min(1024, round(value * scale / 16) * 16))
+                 for value in (width, height))
+
+
 class MossClient:
     """Own one ``moss-server`` child; generate PNG paintings on demand."""
 
@@ -83,6 +102,14 @@ class MossClient:
             weights / "loras" / "moss_image_sft_4step_v2.0_rank1.safetensors")
         self.turbo_steps = int(os.getenv("MOSS_PAINT_TURBO_STEPS", "4"))
         self.i2i_steps = int(os.getenv("MOSS_PAINT_I2I_STEPS", "8"))
+        self.edit_lora = _path_env(
+            "MOSS_PAINT_EDIT_LORA",
+            weights / "loras" / "moss_image_edit_lora_rank_64_bf16.safetensors")
+        self.edit_steps = int(os.getenv("MOSS_PAINT_EDIT_STEPS", "30"))
+        self.edit_max_edge = int(os.getenv("MOSS_PAINT_EDIT_MAX_EDGE", "512"))
+        self.edit_negative = os.getenv(
+            "MOSS_PAINT_EDIT_NEGATIVE",
+            "nsfw, worst quality, bad anatomy, watermark, jpeg artifact")
         self.use_turbo = os.getenv("MOSS_PAINT_TURBO", "1") != "0"
         self.device = os.getenv("MOSS_PAINT_DEVICE", "1")
         self.vram_budget_bytes = int(os.getenv("MOSS_PAINT_VRAM_MIB", "4096")) * 1024 * 1024
@@ -96,6 +123,7 @@ class MossClient:
         self._closed = False
         self._next_id = 1
         self._loaded = False
+        self._distill_loaded = False
 
     # -- availability ---------------------------------------------------------
 
@@ -103,6 +131,11 @@ class MossClient:
     def turbo_ready(self) -> bool:
         """True when the faster 4-step turbo LoRA is selected and present."""
         return self.use_turbo and self.turbo_lora.is_file()
+
+    @property
+    def edit_ready(self) -> bool:
+        """True when the Moss-Image-Edit reference LoRA is installed."""
+        return self.edit_lora.is_file()
 
     def available(self) -> bool:
         """True when the engine and the weights are all in place."""
@@ -255,9 +288,14 @@ class MossClient:
         if probe.get("driver_compatible") is False or probe.get("device_count") == 0:
             raise MossPaintError(probe.get("message") or "No compatible NVIDIA GPU is available")
 
-    def _load(self, timeout=120) -> None:
+    def _load(self, timeout=120, *, distill=None) -> None:
+        want_distill = (not self.turbo_ready) if distill is None else bool(distill)
         if self._loaded:
-            return
+            if self._distill_loaded == want_distill:
+                return
+            # The live session carries the other schedule (the DMD bundle or
+            # the plain DiT); rebuild it instead of mixing the two.
+            self._dispose()
         params = {
             "model": str(self.model_dir),
             "tier": "high",
@@ -269,10 +307,11 @@ class MossClient:
             "vae_file": str(self.vae_file),
             "te_host_pin": "auto",
         }
-        if not self.turbo_ready:
+        if want_distill:
             params["distill"] = str(self.distill_dir)
         self._call("load", params, min(120, timeout))
         self._loaded = True
+        self._distill_loaded = want_distill
 
     def _release(self) -> None:
         """Free GPU memory after a painting; the next one reloads from disk."""
@@ -343,36 +382,95 @@ class MossClient:
             params["mask"] = str(mask_path)
         return params
 
+    def _edit_params(self, prompt: str, width: int, height: int,
+                     output: Path, reference) -> dict:
+        """The edit-adapter params: instruction wording, 30 steps, CFG 4.
+
+        The Moss-Image-Edit LoRA reads the source as an attention reference
+        and changes only what the prompt names. It keeps the character and
+        outfit much better than img2img when the prompt is phrased as
+        "Change only X ... keep everything else unchanged", but it still
+        paints a look-alike, not an exact copy of the face.
+        """
+        source = Path(reference).expanduser()
+        if not source.is_file():
+            raise MossPaintError(f"Reference image not found: {source}")
+        width, height = edit_size(width, height)
+        return {
+            "prompt": prompt[:2000],
+            "width": int(width),
+            "height": int(height),
+            "output": str(output),
+            "save_metadata": False,
+            "include_prompts": False,
+            "steps": max(1, self.edit_steps),
+            "cfg": 4.0,
+            "sampler": "euler",
+            "scheduler": "normal",
+            "negative_prompt": self.edit_negative,
+            "skip_layers": [22],
+            "loras": [{"path": str(self.edit_lora), "strength": 1.0}],
+            "reference_images": [{"path": str(source)}],
+            "reference_max_edge": self.edit_max_edge,
+        }
+
     def generate(self, prompt: str, width: int, height: int, *,
                  init_image=None, strength=None, mask=None,
-                 resize=None) -> bytes:
+                 resize=None, mode="paint", reference=None) -> bytes:
         """Render one painting and return its PNG bytes.
 
-        With ``init_image`` this is img2img: the reference is brought to the
-        generation size and ``strength`` (default 0.75) is the share of the
-        schedule sampled from it. ``mask`` (white regenerates, black keeps)
-        turns it into inpainting and needs ``init_image``. The turbo LoRA is
-        required because the DMD bundle's data-space sampler cannot start
-        from an image.
+        ``mode`` picks the path:
+
+        * ``paint`` (default) — text to image with the 4-step turbo LoRA;
+        * ``img2img`` — ``init_image`` plus ``strength``/``resize`` and an
+          optional ``mask`` for inpainting; needs the turbo LoRA because the
+          DMD bundle's data-space sampler cannot start from an image;
+        * ``edit`` — the Moss-Image-Edit LoRA with ``reference`` and a prompt
+          that names only the change. Runs 30 steps at CFG 4 on a ~1 MP
+          canvas and holds the rest of the frame; still a look-alike, not an
+          exact copy of the face.
         """
         prompt = (prompt or "").strip()
         if not prompt:
             raise MossPaintError("The painting prompt is empty")
+        mode = (mode or "paint").strip().lower()
+        if mode not in ("paint", "img2img", "edit"):
+            raise MossPaintError("mode must be paint, img2img or edit")
+        if reference is not None and mode != "edit":
+            raise MossPaintError("a reference image is only for edit mode")
+        if mode == "edit":
+            if reference is None:
+                raise MossPaintError("edit mode needs a reference image")
+            if (init_image is not None or mask is not None
+                    or strength is not None or resize is not None):
+                raise MossPaintError(
+                    "edit mode does not take img2img strength/resize/mask")
+            if not self.edit_ready:
+                raise MossPaintError(
+                    f"Edit LoRA not found: {self.edit_lora}; set "
+                    "MOSS_PAINT_EDIT_LORA")
+        elif mode == "img2img" and init_image is None:
+            raise MossPaintError("img2img mode needs a reference image")
         output = Path(tempfile.gettempdir()) / f"aiva-paint-{uuid.uuid4().hex}.png"
         with self._lock:
             deadline = time.monotonic() + self.timeout
             try:
                 self._spawn()
-                self._load(deadline - time.monotonic())
-                params = self._generation_params(prompt, width, height, output)
-                if mask is not None and init_image is None:
-                    raise MossPaintError("a mask needs a reference image")
-                if init_image is None and (strength is not None or resize is not None):
-                    raise MossPaintError(
-                        "img2img strength/resize need a reference image")
-                if init_image is not None:
-                    params.update(self._image_params(
-                        init_image, strength, mask, resize))
+                if mode == "edit":
+                    self._load(deadline - time.monotonic(), distill=False)
+                    params = self._edit_params(
+                        prompt, width, height, output, reference)
+                else:
+                    self._load(deadline - time.monotonic())
+                    params = self._generation_params(prompt, width, height, output)
+                    if mask is not None and init_image is None:
+                        raise MossPaintError("a mask needs a reference image")
+                    if init_image is None and (strength is not None or resize is not None):
+                        raise MossPaintError(
+                            "img2img strength/resize need a reference image")
+                    if init_image is not None:
+                        params.update(self._image_params(
+                            init_image, strength, mask, resize))
                 self._call("generate", params,
                            deadline - time.monotonic(), wait_done=True)
                 try:
