@@ -248,7 +248,7 @@ class MossClient:
             "model": str(self.model_dir),
             "tier": "high",
             "mode": "min_memory",
-            "device": int(self.device),
+            "device": 0,  # CUDA_VISIBLE_DEVICES already isolates the chosen GPU
             "vram_budget_bytes": self.vram_budget_bytes,
             "dit_file": str(self.dit_file),
             "text_encoder_file": str(self.text_encoder_file),
