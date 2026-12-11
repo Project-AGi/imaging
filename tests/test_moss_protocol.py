@@ -7,6 +7,26 @@ import pytest
 from imagegen.moss import MossClient, MossPaintError
 
 
+def test_turbo_default_and_distill_fallback(tmp_path, monkeypatch):
+    turbo = tmp_path / 'turbo.safetensors'
+    turbo.write_bytes(b'x')
+    monkeypatch.setenv('MOSS_PAINT_TURBO_LORA', str(turbo))
+    client = MossClient()
+    assert client.turbo_ready
+    params = client._generation_params('a fox', 512, 512, tmp_path / 'o.png')
+    assert params['loras'] == [{'path': str(turbo), 'strength': 1.0}]
+    assert (params['steps'], params['cfg'], params['sampler'],
+            params['scheduler']) == (4, 1.0, 'euler', 'simple')
+    assert 'distill' not in params
+
+    monkeypatch.setenv('MOSS_PAINT_TURBO', '0')
+    fallback = MossClient()
+    assert not fallback.turbo_ready
+    params = fallback._generation_params('a fox', 512, 512, tmp_path / 'o.png')
+    assert params['distill'] == str(fallback.distill_dir)
+    assert 'loras' not in params
+
+
 def test_expired_budget_does_not_send_generation_request():
     client = MossClient()
     client._process = Mock()

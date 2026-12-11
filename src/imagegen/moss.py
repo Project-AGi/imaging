@@ -7,8 +7,8 @@ JSON message per line over stdin/stdout — protocol version 2 — the same role
 * ``hello`` negotiates the protocol,
 * ``load`` loads the MOSS-Image model once (INT8 components, ``min_memory``
   streaming so a small GPU is enough),
-* ``generate`` renders one PNG (the 8-step DMD distill bundle resolves the
-  step count and CFG),
+* ``generate`` renders one PNG (the 4-step turbo LoRA by default, with the
+  8-step DMD distill bundle as the fallback),
 * ``release`` frees GPU memory after every painting so the graphics card
   stays available to the chat models.
 
@@ -78,6 +78,11 @@ class MossClient:
         self.vae_file = _path_env(
             "MOSS_PAINT_VAE_FILE", weights / "comfy" / "vae" / "flux2-vae.safetensors")
         self.distill_dir = _path_env("MOSS_PAINT_DISTILL_DIR", weights / "distill-8step")
+        self.turbo_lora = _path_env(
+            "MOSS_PAINT_TURBO_LORA",
+            weights / "loras" / "moss_image_sft_4step_v2.0_rank1.safetensors")
+        self.turbo_steps = int(os.getenv("MOSS_PAINT_TURBO_STEPS", "4"))
+        self.use_turbo = os.getenv("MOSS_PAINT_TURBO", "1") != "0"
         self.device = os.getenv("MOSS_PAINT_DEVICE", "1")
         self.vram_budget_bytes = int(os.getenv("MOSS_PAINT_VRAM_MIB", "4096")) * 1024 * 1024
         self.timeout = float(os.getenv("MOSS_PAINT_TIMEOUT_SECONDS", "300"))
@@ -93,14 +98,22 @@ class MossClient:
 
     # -- availability ---------------------------------------------------------
 
+    @property
+    def turbo_ready(self) -> bool:
+        """True when the faster 4-step turbo LoRA is selected and present."""
+        return self.use_turbo and self.turbo_lora.is_file()
+
     def available(self) -> bool:
         """True when the engine and the weights are all in place."""
-        return (self.binary.is_file() and os.access(self.binary, os.X_OK)
+        if not (self.binary.is_file() and os.access(self.binary, os.X_OK)
                 and (self.model_dir / "model_index.json").is_file()
                 and self.dit_file.is_file()
                 and self.text_encoder_file.is_file()
-                and self.vae_file.is_file()
-                and (self.distill_dir / "lora.safetensors").is_file()
+                and self.vae_file.is_file()):
+            return False
+        if self.turbo_ready:
+            return True
+        return ((self.distill_dir / "lora.safetensors").is_file()
                 and (self.distill_dir / "time_embedding.safetensors").is_file())
 
     # -- process handling -----------------------------------------------------
@@ -253,9 +266,10 @@ class MossClient:
             "dit_file": str(self.dit_file),
             "text_encoder_file": str(self.text_encoder_file),
             "vae_file": str(self.vae_file),
-            "distill": str(self.distill_dir),
             "te_host_pin": "auto",
         }
+        if not self.turbo_ready:
+            params["distill"] = str(self.distill_dir)
         self._call("load", params, min(120, timeout))
         self._loaded = True
 
@@ -273,6 +287,29 @@ class MossClient:
 
     # -- public API -----------------------------------------------------------
 
+    def _generation_params(self, prompt: str, width: int, height: int,
+                           output: Path) -> dict:
+        """The ``generate`` params: turbo LoRA, or the DMD distill bundle."""
+        params = {
+            "prompt": prompt[:2000],
+            "width": int(width),
+            "height": int(height),
+            "output": str(output),
+            "save_metadata": False,
+            "include_prompts": False,
+        }
+        if self.turbo_ready:
+            params.update({
+                "loras": [{"path": str(self.turbo_lora), "strength": 1.0}],
+                "steps": max(1, self.turbo_steps),
+                "cfg": 1.0,
+                "sampler": "euler",
+                "scheduler": "simple",
+            })
+        else:
+            params["distill"] = str(self.distill_dir)
+        return params
+
     def generate(self, prompt: str, width: int, height: int) -> bytes:
         """Render one painting and return its PNG bytes."""
         prompt = (prompt or "").strip()
@@ -284,15 +321,9 @@ class MossClient:
             try:
                 self._spawn()
                 self._load(deadline - time.monotonic())
-                self._call("generate", {
-                    "prompt": prompt[:2000],
-                    "width": int(width),
-                    "height": int(height),
-                    "output": str(output),
-                    "save_metadata": False,
-                    "include_prompts": False,
-                    "distill": str(self.distill_dir),
-                }, deadline - time.monotonic(), wait_done=True)
+                self._call("generate", self._generation_params(
+                    prompt, width, height, output),
+                    deadline - time.monotonic(), wait_done=True)
                 try:
                     if output.stat().st_size > MAX_PNG_BYTES:
                         raise MossPaintError("The painted PNG exceeds the canvas image limit")

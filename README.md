@@ -88,7 +88,10 @@ CUDA_VISIBLE_DEVICES=1 ~/mossinfer/current/bin/moss-infer generate \
   pass `--sampler euler` (or another sampler) **after** `--distill`.
 - The Python client uses the same profile by default (`mode=min_memory`,
   `tier=high`, `MOSS_PAINT_VRAM_MIB=4096`), spawning with
-  `CUDA_VISIBLE_DEVICES=$MOSS_PAINT_DEVICE` and sending `device: 0`.
+  `CUDA_VISIBLE_DEVICES=$MOSS_PAINT_DEVICE` and sending `device: 0`. It uses
+  the 4-step turbo LoRA by default (`MOSS_PAINT_TURBO=0` falls back to the
+  8-step distill bundle; `MOSS_PAINT_TURBO_LORA` and `MOSS_PAINT_TURBO_STEPS`
+  override the file and step count).
 
 Reference-image variants (source image first; at most 4, fit within
 `--reference-max-edge`, default 512):
@@ -195,6 +198,44 @@ truncation, not an official Comfy-Org file; try the full 1.2 GB
 `moss_image_sft_4step_v2.0.safetensors` if a prompt looks degraded. Doubling
 `--vram-budget` would keep DiT blocks resident and cut the per-step copy, but
 that breaks the 4 GiB ceiling.
+
+### Following a reference image
+
+The turbo LoRA works with `--init-image` too (its `euler`/`simple` settings
+already match); just budget enough steps, because `--strength` runs only the
+last share of the schedule: 4 steps at `--strength 0.6` runs 2 steps. At
+8 steps it runs 5. There are four different mechanisms, and they do not do the
+same thing:
+
+| Goal | Mechanism | Settings | Behaviour |
+|---|---|---|---|
+| Keep composition, restyle/relight/upscale | img2img | `--init-image ref.png --strength 0.25–0.45`; `--resize fit` to keep the whole frame | Pixels and layout stay close; the prompt has little influence; faces drift slightly |
+| Same person, new scene | edit adapter | `--lora ...edit... --reference ref.png --skip-layers 22 --steps 30 --cfg 4 --sampler euler --scheduler normal --negative "nsfw, worst quality, ..."` | Follows the prompt (gym, pose) but redraws the person; identity is plausible, not preserved |
+| Change only one region | inpaint | `--init-image ref.png --mask mask.png --strength 1` (white regenerates, black keeps) | Pixel-exact outside the mask; VAE round trip inside |
+| Loose semantic nudge in txt2img | `vision_references` (server/`--params` JSON only) | `{"images": ["ref.png"], "max_pixels": 250000–1000000, "weight": 1.0}` | Pulls colour/composition/subject from the image; not an identity lock. Weight 2 with 4 MP produced a near-blank image in testing |
+
+Measured on the 504×504 portrait, 1024² output, GPU1, 4 GiB:
+
+| Run | Steps | Total | Result |
+|---|---:|---:|---|
+| turbo img2img, strength 0.35 | 2 | 7.4 s | near-copy; prompt ignored |
+| turbo img2img, strength 0.65 | 3 | 8.3 s | still a portrait; different face |
+| turbo img2img, strength 0.6, 8 steps | 5 | 9.8 s | same |
+| edit adapter, 30 steps, no init image | 30 | 57.6 s | gym scene, different woman |
+| edit adapter + init image, strength 0.5 | 15 | 30.7 s | init image dominates; no scene change |
+| `vision_references`, weight 1 / 1 MP | 4 | 8.2 s | gym scene, different woman |
+
+Two practical rules fall out of this:
+
+- **Do not combine `--init-image` with the edit adapter's `--reference`**: the
+  init image dominates and the edit stops changing the scene. Use one or the
+  other.
+- **Nothing in the engine locks identity.** If the reference only needs to be
+  *used* rather than *redrawn*, import it as a file in Canvas (`source: file`)
+  instead of regenerating it. For a scene rewrite, expect a look-alike, not the
+  same face. With `--distill` plus `--init-image`, pass `--sampler euler
+  --scheduler normal`; the bundle's own data-space sampler cannot start from an
+  image, and `simple` left the distill+euler result washed out.
 
 ## License
 
