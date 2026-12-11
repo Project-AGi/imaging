@@ -93,19 +93,33 @@ CUDA_VISIBLE_DEVICES=1 ~/mossinfer/current/bin/moss-infer generate \
   8-step distill bundle; `MOSS_PAINT_TURBO_LORA` and `MOSS_PAINT_TURBO_STEPS`
   override the file and step count).
 
-The client exposes img2img/inpaint directly:
+The client exposes img2img/inpaint and the edit adapter directly:
 
 ```python
 png = client.generate("the same portrait in a bright gym", 1024, 1024,
                       init_image="ref.png", strength=0.45, resize="fit")
 png = client.generate("a new background", 1024, 1024,
                       init_image="ref.png", mask="mask.png")
+png = client.generate(
+    "Change only the background to a bright modern gym with large windows. "
+    "Keep the character, face, hair, pose, outfit and composition unchanged.",
+    512, 400, mode="edit", reference="ref.png")
 ```
 
 `strength` defaults to `0.75`; `resize` is `crop` (default), `fit` or
 `stretch`; a white mask pixel regenerates and black keeps the reference.
 img2img requires the turbo LoRA and runs at `MOSS_PAINT_I2I_STEPS`
 (default 8), because `strength` samples only the tail of the schedule.
+
+`mode="edit"` uses the Moss-Image-Edit LoRA instead of the turbo LoRA:
+30 steps, CFG 4, euler/normal, `skip_layers` 22 (override with
+`MOSS_PAINT_EDIT_LORA`, `MOSS_PAINT_EDIT_STEPS`, `MOSS_PAINT_EDIT_MAX_EDGE`,
+`MOSS_PAINT_EDIT_NEGATIVE`). It generates at about 1 MP even when the
+placement is small (512x400 becomes 1024x816) because the adapter stops
+holding the character below 1024: at 768 the same portrait drifted to a
+different woman. Phrase the prompt as "Change only X ... keep the character,
+face, hair, pose, outfit and composition unchanged"; it holds the outfit and
+a close look-alike, but it is not an identity lock.
 
 Reference-image variants (source image first; at most 4, fit within
 `--reference-max-edge`, default 512):
