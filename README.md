@@ -48,6 +48,8 @@ files. The paths below are the layout this checkout was measured with
 | Distill bundle | `distill-8step/time_embedding.safetensors` | 41,017,896 B (39 MiB) | `--distill` | step embedder (fp32) |
 | Distill bundle | `distill-8step/dataspace.safetensors` | 65,728 B (64 KiB) | `--distill` | data-space sampler params |
 | Edit LoRA | `loras/moss_image_edit_lora_rank_64_bf16.safetensors` | 297,382,216 B (284 MiB) | `--lora` + `--reference` | Moss-Image-Edit reference adapter |
+| Turbo LoRA (4-step) | `loras/moss_image_sft_4step_v2.0_rank1.safetensors` | 9,377,240 B (9 MiB, fp32) | `--lora` + `--steps 4` | rank-1 truncation of `akhaliq/MOSS-Image-SFT-4-steps` v2.0 (Euler-native) |
+| Turbo LoRA (3-step) | `loras/moss_image_sft_3step_v1.0_rank1.safetensors` | 9,377,240 B (9 MiB, fp32) | `--lora` + `--steps 3` | draft variant; same settings as the 4-step |
 
 Optional files: `comfy/vae/flux2-vae_small.safetensors` (249,521,340 B,
 decoder-only variant, ~80 MB smaller) and the bf16 bundle (DiT 10.16 GB,
@@ -121,8 +123,11 @@ CUDA_VISIBLE_DEVICES=1 ~/mossinfer/current/bin/moss-infer generate \
 
 Measured on 2×RTX 3060 12 GB (unlocked, CUDA 13, engine 2.3.0), GPU1,
 `min_memory`, `--vram-budget 4`, INT8 DiT + W4A8 TE, 8-step distill unless
-noted. Times are wall clock including TE streaming, warm page cache; the
-device peak is the engine's report, the sampled column is `nvidia-smi`.
+noted. Times are wall clock including TE streaming; the device peak is the
+engine's report, the sampled column is `nvidia-smi`. The encode step is
+page-cache dependent: the 6.8 GiB TE takes ~0.7 s when cached but ~5.5 s when
+it has to be read from disk, so totals move by up to ~5 s between runs;
+`denoise` is the stable column.
 
 | Resolution | Run | Device peak | Arena | Host peak | Time | Sampled |
 |---|---|---|---:|---:|---:|---:|
@@ -148,6 +153,48 @@ the requested gym/yoga scene but did not preserve the reference face, while
 img2img preserved the face but barely followed the scene prompt at
 `--strength 0.6`. Tune `--strength`, the prompt wording, or use the workflow's
 30-step / CFG 4 settings.
+
+### Few-step turbo LoRAs (faster)
+
+The 8-step DMD bundle (`--distill`) is already accelerated, but the community
+4-step turbo LoRA is ~35 % faster end to end and uses less VRAM: a rank-1
+truncation of `akhaliq/MOSS-Image-SFT-4-steps` v2.0 (Euler-native, no
+`time_embedding`/`dataspace` needed) at 9 MiB. It must be driven with the
+settings it was trained for — `--steps 4 --cfg 1 --sampler euler
+--scheduler simple` — not with the default 8-step/CFG-1 distill schedule.
+Above 1024² use 6–8 steps. The 3-step file is the same recipe for drafts.
+
+```sh
+CUDA_VISIBLE_DEVICES=1 ~/mossinfer/current/bin/moss-infer generate \
+  --model  /opt/agi/models/mossimage/sft \
+  --dit    /opt/agi/models/mossimage/comfy/diffusion_models/moss_image_sft_int8_convrot.safetensors \
+  --te     /opt/agi/models/mossimage/comfy/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors \
+  --vae    /opt/agi/models/mossimage/comfy/vae/flux2-vae.safetensors \
+  --lora   /opt/agi/models/mossimage/loras/moss_image_sft_4step_v2.0_rank1.safetensors \
+  --tier high --mode min_memory --vram-budget 4 --te-host-pin off \
+  --steps 4 --cfg 1 --sampler euler --scheduler simple \
+  --prompt "a red fox in snow" --size 512x512 --seed 42 -o fox.png
+```
+
+A/B on the same seed and prompt as the 512² row above (GPU1, 4 GiB, TE
+cached; sampled = `nvidia-smi` peak):
+
+| Resolution | Path | Steps | Total | Denoise | Device peak | Sampled |
+|---|---|---:|---:|---:|---:|---:|
+| 512×512 | `--distill` (DMD) | 8 | 9.4 s | 5.9 s | 1.72 GiB | 1.84 GiB |
+| 512×512 | 4-step turbo LoRA | 4 | 6.1 s | 3.0 s | 1.22 GiB | 1.34 GiB |
+| 512×512 | 3-step turbo LoRA | 3 | 5.3 s | 2.2 s | 1.22 GiB | 1.34 GiB |
+| 1024×1024 | `--distill` (DMD) | 8 | 12.1 s | 6.7 s | 1.88 GiB | 1.99 GiB |
+| 1024×1024 | 4-step turbo LoRA | 4 | 8.3 s | 3.2 s | 1.37 GiB | 1.48 GiB |
+| 1024×1024 | 4-step turbo LoRA | 6 | 9.8 s | 4.8 s | 1.37 GiB | 1.48 GiB |
+
+Quality on the fox and a text prompt (`a sign that reads 'OPEN'`) was
+indistinguishable from the 8-step distill, and the lower peak is real (the
+distill path keeps a larger non-arena allocation). This is a community
+truncation, not an official Comfy-Org file; try the full 1.2 GB
+`moss_image_sft_4step_v2.0.safetensors` if a prompt looks degraded. Doubling
+`--vram-budget` would keep DiT blocks resident and cut the per-step copy, but
+that breaks the 4 GiB ceiling.
 
 ## License
 
