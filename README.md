@@ -251,6 +251,24 @@ Two practical rules fall out of this:
   --scheduler normal`; the bundle's own data-space sampler cannot start from an
   image, and `simple` left the distill+euler result washed out.
 
+### SnapRef-Moss PRE1 (not usable here)
+
+[`0ppxnhximxr/SnapRef-Moss-PRE1`](https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1)
+(Apache-2.0) is a character-reference adapter for MOSS-Image and is the one
+public option that reports real identity retention (163/164 references judged
+the same character). It is not a LoRA: the file holds read/draw A/B banks and a
+per-layer/head `lam`, and it patches MOSS-Image attention to add a second read
+over reference keys. It ships as a ComfyUI node, requires MOSS-Image **Base**
+BF16 in ComfyUI 0.43–0.47, and is evaluated at 28 steps, CFG 4, SLG block 22.
+The card explicitly leaves SFT and few-step variants untested.
+
+`moss-infer` accepts LoRA, control and edit-adapter references only, and this
+4 GiB profile runs the INT8 **SFT** DiT with the 4-step turbo LoRA. SnapRef
+would need a native attention hook in the engine plus the BF16 Base bundle
+(10.2 GB DiT + 19.3 GB TE; ComfyUI would not fit the 4 GiB budget either), so
+it is not adopted. Re-check it if an SFT/few-step-trained or diffusers/moss-infer
+port appears.
+
 ## License
 
 See [LICENSE](LICENSE).
